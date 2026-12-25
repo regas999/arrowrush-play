@@ -1,9 +1,17 @@
 <!DOCTYPE html>
-<html lang="tr">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Arrow Rush — Web Playtest</title>
+  <title>Arrow Rush — free browser playtest</title>
+  <meta name="description" content="Grow an arrow swarm through math gates and smash the boss. Free, no sign-up, plays in the browser on desktop and mobile." />
+  <meta property="og:title" content="Arrow Rush — free browser playtest" />
+  <meta property="og:description" content="Grow an arrow swarm through math gates and smash the boss. No sign-up, no download." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://regas999.github.io/arrowrush-play/" />
+  <meta property="og:image" content="https://regas999.github.io/arrowrush-play/TemplateData/cover.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" href="TemplateData/favicon.ico" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -25,7 +33,7 @@
       background: #101932;
     }
     @media (max-width: 600px) {
-      #stage { width: 100vw; height: 100vh; max-width: 100vw; border-radius: 0; box-shadow: none; }
+      #stage { width: 100vw; height: 100dvh; max-width: 100vw; border-radius: 0; box-shadow: none; }
       #controls-bar { display: none !important; }
     }
     #unity-canvas {
@@ -69,6 +77,8 @@
       background: #2b7cff; color: #fff; border: none; border-radius: 8px;
       padding: 4px 10px; font-weight: 700; font-size: 12px; cursor: pointer;
     }
+    #fb-link { color: #ffd95a; font-weight: 700; text-decoration: none; }
+    #fb-link:hover { text-decoration: underline; }
     #fs-btn:hover { background: #4890ff; }
   </style>
 </head>
@@ -79,47 +89,98 @@
       <div class="title">ARROW RUSH</div>
       <div class="subtitle">Web Playtest • v1.23.0</div>
       <div class="bar-wrap"><div id="bar-fill"></div></div>
-      <div id="pct-text">Yükleniyor... %0</div>
+      <div id="pct-text">Loading... 0%</div>
     </div>
   </div>
   <div id="controls-bar">
-    <span><span class="kbd">Fare Sürükle</span> veya <span class="kbd">A/D</span> <span class="kbd">←/→</span>: Hareket</span>
+    <span><span class="kbd" data-t="drag">Drag</span> <span data-t="or">or</span> <span class="kbd">A/D</span> <span class="kbd">←/→</span>: <span data-t="move">move</span></span>
     <span>•</span>
-    <span><span class="kbd">Çift Tık</span> veya <span class="kbd">Space</span>: Meteor Ulti</span>
-    <button id="fs-btn" type="button">Tam Ekran</button>
+    <span><span class="kbd" data-t="dbl">Double-click</span> <span data-t="or">or</span> <span class="kbd">Space</span>: <span data-t="ult">meteor ultimate</span></span>
+    <button id="fs-btn" type="button" data-t="fs">Fullscreen</button>
+    <a id="fb-link" href="https://github.com/regas999/arrowrush-play/issues" target="_blank" rel="noopener" data-t="fb">Feedback</a>
   </div>
 
-  <script src="Build/WebGL.loader.js?v=1.23.0"></script>
   <script>
+    const VERSION = "1.23.0";
+    const SIZES = { data: 14142385, wasm: 10917526 };           // compressed bytes, for the progress bar
+    const TR = {
+      drag: "Fare Sürükle", or: "veya", move: "hareket", dbl: "Çift Tık", ult: "Meteor Ulti", fs: "Tam Ekran", fb: "Geri bildirim",
+      loading: "Yükleniyor... %{0}", unpack: "Hazırlanıyor...", error: "Yükleme hatası: "
+    };
+    const EN = { loading: "Loading... {0}%", unpack: "Unpacking...", error: "Could not load the game: " };
+    const isTr = (navigator.language || "en").toLowerCase().startsWith("tr");
+    const L = isTr ? TR : EN;
+    if (isTr) {
+      document.documentElement.lang = "tr";
+      document.querySelectorAll("[data-t]").forEach((el) => { el.textContent = TR[el.dataset.t]; });
+    }
+
     const canvas = document.getElementById("unity-canvas");
     const overlay = document.getElementById("loading-overlay");
     const barFill = document.getElementById("bar-fill");
     const pctText = document.getElementById("pct-text");
     const fsBtn = document.getElementById("fs-btn");
-
-    const config = {
-      dataUrl: "Build/WebGL.data?v=1.23.0",
-      frameworkUrl: "Build/WebGL.framework.js?v=1.23.0",
-      codeUrl: "Build/WebGL.wasm?v=1.23.0",
-      streamingAssetsUrl: "StreamingAssets",
-      companyName: "Karahoca Labs",
-      productName: "Arrow Rush",
-      productVersion: "1.17.0",
-      devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2)
+    const show = (f) => {
+      const pct = Math.round(f * 100);
+      barFill.style.width = Math.max(2, pct) + "%";
+      pctText.textContent = L.loading.replace("{0}", pct);
+    };
+    const fail = (err) => {
+      console.error(err);
+      pctText.textContent = L.error + (err && err.message || err);
+      pctText.style.color = "#ff6b6b";
     };
 
-    createUnityInstance(canvas, config, (progress) => {
-      const pct = Math.round(progress * 100);
-      barFill.style.width = Math.max(2, pct) + "%";
-      pctText.textContent = "Yükleniyor... %" + pct;
-    }).then((unityInstance) => {
+    // GitHub Pages cannot send Content-Encoding: br, so the page downloads Brotli
+    // files itself and unpacks them in a worker (Unity's own decoder).
+    const got = { data: 0, wasm: 0 };
+    async function fetchPart(name) {
+      const res = await fetch("Build/WebGL." + name + ".br?v=" + VERSION, { cache: "force-cache" });
+      if (!res.ok) throw new Error("HTTP " + res.status + " (" + name + ")");
+      const reader = res.body.getReader(), chunks = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value); got[name] += value.length;
+        show(Math.min(0.85, 0.85 * (got.data + got.wasm) / (SIZES.data + SIZES.wasm)));
+      }
+      const packed = new Uint8Array(await new Blob(chunks).arrayBuffer());
+      return new Promise((resolve, reject) => {
+        const w = new Worker("Build/unbrotli.js?v=" + VERSION);
+        w.onerror = (e) => { w.terminate(); reject(new Error(e.message || "decoder")); };
+        w.onmessage = (e) => {
+          w.terminate();
+          resolve(URL.createObjectURL(new Blob([e.data], { type: name === "wasm" ? "application/wasm" : "application/octet-stream" })));
+        };
+        w.postMessage(packed, [packed.buffer]);
+      });
+    }
+    function loadScript(src) {
+      return new Promise((ok, no) => {
+        const el = document.createElement("script");
+        el.src = src; el.onload = ok; el.onerror = () => no(new Error(src));
+        document.body.appendChild(el);
+      });
+    }
+
+    (async () => {
+      const [dataUrl, codeUrl] = await Promise.all([fetchPart("data"), fetchPart("wasm"), loadScript("Build/WebGL.loader.js?v=" + VERSION)]);
+      const unity = await createUnityInstance(canvas, {
+        dataUrl, codeUrl,
+        frameworkUrl: "Build/WebGL.framework.js?v=" + VERSION,
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: "Karahoca Labs",
+        productName: "Arrow Rush",
+        productVersion: VERSION,
+        cacheControl: () => "no-store",                       // blob URLs change on every visit
+        devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2)
+      }, (p) => show(0.85 + 0.15 * p));
+      URL.revokeObjectURL(dataUrl); URL.revokeObjectURL(codeUrl);
+      window.unityInstance = unity;
       overlay.style.opacity = "0";
       setTimeout(() => overlay.remove(), 380);
-      fsBtn.addEventListener("click", () => unityInstance.SetFullscreen(1));
-    }).catch((err) => {
-      pctText.textContent = "Yükleme hatası: " + err;
-      pctText.style.color = "#ff6b6b";
-    });
+      fsBtn.addEventListener("click", () => unity.SetFullscreen(1));
+    })().catch(fail);
   </script>
 </body>
 </html>
